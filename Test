@@ -1,0 +1,761 @@
+// ==UserScript==
+// @name         Helmet Heroes Controller
+// @version      14.1
+// @author       Shakzz (Rizwen Obedoza)
+// @match        *://html-classic.itch.zone/*
+// @match        *://*.helmet-heroes.com/*
+// @match        *://therobby3.itch.io/*
+// @run-at       document-end
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    if (window.top === window.self && window.location.href.includes("helmet-heroes.com")) return;
+
+    let wakeLock = null;
+    async function requestWakeLock() { try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (err) {} }
+    requestWakeLock();
+    document.addEventListener('visibilitychange', () => { if (wakeLock !== null && document.visibilityState === 'visible') requestWakeLock(); });
+
+    // --- 1. BULLETPROOF LOCAL STORAGE ---
+    let layoutConfig;
+    try {
+        layoutConfig = JSON.parse(localStorage.getItem('shakzz_hhr_layout_v5')) || { elements: {} };
+        if (!layoutConfig.elements) layoutConfig.elements = {};
+        if (layoutConfig.joyUp === undefined) layoutConfig.joyUp = true; 
+        if (layoutConfig.joyDown === undefined) layoutConfig.joyDown = true; 
+    } catch (e) {
+        layoutConfig = { elements: {}, joyUp: true, joyDown: true };
+    }
+
+    function saveLayout() {
+        localStorage.setItem('shakzz_hhr_layout_v5', JSON.stringify(layoutConfig));
+    }
+
+    function initGamepad() {
+        if (document.getElementById('shakzz-native-pad')) return;
+
+        const css = `
+            html, body { width: 100% !important; height: 100% !important; overflow: hidden !important; margin: 0; padding: 0; touch-action: none; background-color: #0d0d12; }
+            canvas { display: block !important; max-width: 100vw !important; max-height: 100vh !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; margin: 0 auto; touch-action: none; }
+            #shakzz-native-pad { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2147483647; font-family: 'Segoe UI', sans-serif; }
+            
+            /* --- EDIT MODE OVERLAY (50% Black) --- */
+            #edit-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.5); z-index: 500; display: none; pointer-events: none; }
+
+            #pad-controls { width: 100%; height: 100%; pointer-events: none; transition: opacity 0.3s ease-in-out; z-index: 600; position: absolute; }
+            
+            /* TOP ICONS */
+            #top-utils { position: absolute; top: 25px; left: 50%; transform: translateX(-50%); display: flex; gap: 20px; pointer-events: none; z-index: 1000; }
+            .util-btn {
+                width: 40px; height: 40px; border-radius: 12px; background: rgba(15, 15, 25, 0.7); border: 1px solid rgba(0, 210, 255, 0.4);
+                display: flex; align-items: center; justify-content: center; color: #00d2ff; pointer-events: auto; box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+                transition: transform 0.15s ease-out;
+            }
+            .util-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; transition: all 0.2s ease-in-out; }
+            .util-btn:active { background: rgba(0, 210, 255, 0.3); transform: scale(0.9); }
+
+            /* UNIFORM NEON BLUE BUTTON STYLE */
+            .draggable { position: absolute; pointer-events: auto; }
+            .shakzz-btn {
+                display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; border-radius: 50%;
+                background: rgba(20, 20, 30, 0.6); 
+                border: 2px solid #00d2ff; 
+                box-shadow: 0 4px 8px rgba(0,0,0,0.6), inset 0 0 10px rgba(0, 210, 255, 0.5), 0 0 10px rgba(0, 210, 255, 0.4);
+                transform: scale(var(--s, 1)); transform-origin: center; touch-action: none; user-select: none;
+                transition: background 0.1s;
+            }
+            .shakzz-btn.active:not(.edit-mode) { background: rgba(0, 210, 255, 0.4); border-color: #fff; box-shadow: 0 0 20px #00d2ff; transform: scale(calc(var(--s, 1) * 0.9)); }
+            
+            /* JOYSTICK STYLES - MATCHING NEON BLUE */
+            #joystick-base { 
+                bottom: 30px; left: 30px; width: 160px; height: 160px; border-radius: 50%; 
+                background: rgba(20, 20, 30, 0.6); 
+                border: 2px solid #00d2ff; 
+                box-shadow: 0 4px 8px rgba(0,0,0,0.6), inset 0 0 10px rgba(0, 210, 255, 0.5), 0 0 10px rgba(0, 210, 255, 0.4);
+                display: flex; align-items: center; justify-content: center;
+                transform: scale(var(--s, 1)); transform-origin: center;
+            }
+            #joystick-nub { width: 60px; height: 60px; border-radius: 50%; background: #00d2ff; box-shadow: 0 0 15px #00d2ff; position: absolute; pointer-events: none; }
+
+            /* INITIAL POSITIONS AND SIZING */
+            #btn-atk { bottom: 30px; right: 30px; width: 85px; height: 85px; font-size: 18px; }
+            #btn-jmp { bottom: 40px; right: 130px; width: 60px; height: 60px; font-size: 11px; }
+            .skill-btn { width: 45px; height: 45px; font-size: 13px; }
+            #btn-e { bottom: 140px; right: 140px; } #btn-v { bottom: 140px; right: 85px; } #btn-q { bottom: 140px; right: 30px; }
+            #btn-b { bottom: 195px; right: 140px; } #btn-n { bottom: 195px; right: 85px; } #btn-m { bottom: 195px; right: 30px; }
+            #btn-heal-player { bottom: 250px; right: 85px; } #btn-heal-pet { bottom: 250px; right: 30px; }
+
+            /* --- EDIT MODE HIGHLIGHTS --- */
+            .edit-mode { border: 2px dashed #ff00ff !important; background: rgba(255, 0, 255, 0.2) !important; z-index: 900; }
+            .edit-selected { border: 2px solid #00ff00 !important; background: rgba(0, 255, 0, 0.4) !important; box-shadow: 0 0 20px #00ff00 !important; z-index: 901; }
+
+            /* --- COMPACT SETTINGS MENU --- */
+            #shakzz-settings {
+                position: absolute; top: 55%; left: 50%; transform: translate(-50%, -50%); width: 280px;
+                background: rgba(15, 15, 20, 0.95); border: 1px solid rgba(0, 210, 255, 0.6); border-radius: 12px; padding: 15px;
+                display: none; z-index: 9999; box-shadow: 0 10px 30px rgba(0,0,0,0.8); backdrop-filter: blur(10px); text-align: center;
+            }
+            #shakzz-settings p { margin: 0 0 10px 0; font-size: 13px; color: #a0a0b5; }
+            #shakzz-settings b { color: #00d2ff; }
+            .menu-btn { 
+                display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 8px 0; margin-bottom: 6px; 
+                border-radius: 8px; font-weight: bold; font-size: 13px; color: white; pointer-events: auto; border: none; text-decoration: none; cursor: pointer; transition: all 0.1s;
+                background: rgba(30, 30, 40, 0.8); box-shadow: 0 4px 6px rgba(0,0,0,0.4);
+            }
+            .menu-btn:active { transform: scale(0.96); }
+            .menu-btn svg { width: 16px; height: 16px; fill: currentColor; }
+            .btn-edit { background: rgba(0, 210, 255, 0.2); border: 1px solid #00d2ff; color: #00d2ff; margin-bottom: 10px; }
+            .btn-reload { background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.3); }
+            .btn-yt { background: rgba(255, 0, 0, 0.2); border: 1px solid #ff0000; color: #ff4d4d; }
+            .btn-fb { background: rgba(24, 119, 242, 0.2); border: 1px solid #1877F2; color: #4dabff; }
+
+            /* TOGGLE BUTTON ROW */
+            .row-group { display: flex; gap: 10px; width: 100%; margin-bottom: 8px; }
+            .row-group .menu-btn { margin-bottom: 0; flex: 1; font-size: 12px; padding: 8px 5px; }
+
+            /* --- GCASH MODAL STYLES --- */
+            #gcash-modal {
+                position: absolute; top: 85px; left: 50%; transform: translateX(-50%);
+                background: rgba(15, 15, 20, 0.98); border: 1px solid #007DFE; border-radius: 12px;
+                padding: 15px; display: none; z-index: 9999; box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+                backdrop-filter: blur(10px); text-align: center; color: white; width: 280px; pointer-events: auto;
+            }
+            #gcash-modal-close { position: absolute; top: 8px; right: 12px; color: #ff4d4d; font-size: 18px; cursor: pointer; padding: 5px; font-weight: bold; }
+            .gcash-input-group { display: flex; gap: 8px; margin-top: 15px; }
+            .gcash-input { flex: 1; background: rgba(0,0,0,0.5); border: 1px solid #007DFE; color: #00d2ff; padding: 10px; border-radius: 6px; font-size: 15px; font-weight: bold; text-align: center; outline: none; }
+            .gcash-copy-btn { background: #007DFE; color: white; border: none; padding: 10px 15px; border-radius: 6px; font-weight: bold; cursor: pointer; transition: 0.1s; }
+            .gcash-copy-btn:active { transform: scale(0.95); background: #005bb5; }
+
+            /* --- EDIT HUD TOP BAR --- */
+            #edit-top-bar {
+                position: absolute; top: 15px; left: 0; width: 100%; padding: 0 20px; box-sizing: border-box;
+                display: none; justify-content: space-between; z-index: 10000; pointer-events: none;
+            }
+            .edit-action-btn {
+                background: rgba(15,15,25,0.8); border: 1px solid #00d2ff; color: #00d2ff; padding: 8px 16px; 
+                border-radius: 8px; font-weight: bold; pointer-events: auto; box-shadow: 0 0 10px rgba(0,0,0,0.5); backdrop-filter: blur(5px);
+            }
+            #edit-right-group { display: flex; gap: 10px; pointer-events: none; }
+            #btn-edit-back { border-color: #aaa; color: #ddd; }
+            #btn-edit-reset { border-color: #ff0000; color: #ff4d4d; background: rgba(255,0,0,0.1); }
+            #btn-edit-save { background: #00d2ff; color: #000; border: none; box-shadow: 0 0 15px #00d2ff; }
+
+            /* --- FLOATING CENTER ISLAND --- */
+            #editor-island {
+                position: absolute; top: 80px; left: calc(50% - 120px); width: 240px;
+                background: rgba(15, 15, 20, 0.95); border: 1px solid #00d2ff; border-radius: 12px;
+                display: none; z-index: 10000; flex-direction: column; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.8); pointer-events: auto;
+            }
+            #island-header {
+                background: #00d2ff; padding: 8px 15px; display: flex; justify-content: space-between; align-items: center; 
+                color: #000; font-weight: bold; font-size: 13px; border-bottom: 1px solid #00d2ff; touch-action: none; cursor: move;
+            }
+            #island-min { background: transparent; border: none; color: #000; font-size: 20px; font-weight: bold; line-height: 1; pointer-events: auto; padding: 0 5px; }
+            #island-body { padding: 15px; display: flex; flex-direction: column; gap: 10px; }
+            #island-target-name { text-align: center; color: #00ff00; font-size: 13px; font-weight: bold; margin-bottom: 5px; }
+            .island-slider-row { color: white; font-size: 12px; font-weight: bold; display: flex; flex-direction: column; }
+            .island-slider-row input { width: 100%; margin-top: 8px; accent-color: #00d2ff; pointer-events: auto; }
+        `;
+        
+        const style = document.createElement('style'); style.innerHTML = css; document.head.appendChild(style);
+
+        const pad = document.createElement('div'); pad.id = 'shakzz-native-pad'; document.body.appendChild(pad);
+        
+        const editOverlay = document.createElement('div'); editOverlay.id = 'edit-overlay'; pad.appendChild(editOverlay);
+        
+        const padControls = document.createElement('div'); padControls.id = 'pad-controls'; pad.appendChild(padControls);
+
+        // --- TOP UTILITY BAR ---
+        const topUtils = document.createElement('div'); topUtils.id = 'top-utils'; pad.appendChild(topUtils);
+
+        // 0. MASTER MENU TOGGLE (Hides/Shows)
+        const masterBtn = document.createElement('div'); masterBtn.className = 'util-btn';
+        const iconMenu = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>`;
+        const iconClose = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+        masterBtn.innerHTML = iconClose; // Open by default
+        topUtils.appendChild(masterBtn);
+
+        // 1. UI Hide Toggle
+        const eyeOpen = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" fill="none" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+        const eyeClosed = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" fill="none" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
+
+        const toggleBtn = document.createElement('div'); toggleBtn.className = 'util-btn'; 
+        toggleBtn.innerHTML = eyeOpen;
+        let uiVisible = true;
+        
+        toggleBtn.addEventListener('touchstart', (e) => { 
+            e.preventDefault(); 
+            resetInactivityTimer(); // Reset timer on interact
+            if (document.getElementById('edit-top-bar') && document.getElementById('edit-top-bar').style.display === 'flex') return;
+            uiVisible = !uiVisible; 
+            padControls.style.opacity = uiVisible ? '1' : '0'; 
+            toggleBtn.innerHTML = uiVisible ? eyeOpen : eyeClosed;
+            Array.from(padControls.children).forEach(child => {
+                child.style.pointerEvents = uiVisible ? 'auto' : 'none';
+            });
+        });
+        topUtils.appendChild(toggleBtn);
+
+        // 2. NEW GCASH DONATE TOP BUTTON (Using Custom Image URL)
+        const gcashBtn = document.createElement('div'); gcashBtn.className = 'util-btn';
+        gcashBtn.innerHTML = `<img src="https://www.cmgassets.com/s3fs-public/styles/article_node_main_image/public/2025-08/gcash.jpg.webp?itok=2cDmnBzD" style="width: 100%; height: 100%; object-fit: cover; border-radius: 10px;">`;
+        gcashBtn.style.padding = '0'; 
+        gcashBtn.style.borderColor = 'rgba(0, 125, 254, 0.5)';
+        topUtils.appendChild(gcashBtn);
+
+        // 3. Settings Toggle
+        const settingsBtn = document.createElement('div'); settingsBtn.className = 'util-btn';
+        settingsBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.06-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.73,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.06,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.43-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.49-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/></svg>`;
+        topUtils.appendChild(settingsBtn);
+
+        // 4. Master Toggle Logic & Auto-Hide Timer
+        let utilsOpen = true;
+        let inactivityTimer;
+
+        function foldMenu() {
+            if (!utilsOpen) return;
+            // Prevent auto-hide if they are currently editing the layout
+            if (document.getElementById('edit-top-bar') && document.getElementById('edit-top-bar').style.display === 'flex') return;
+            
+            utilsOpen = false;
+            masterBtn.innerHTML = iconMenu;
+            toggleBtn.style.display = 'none';
+            gcashBtn.style.display = 'none';
+            settingsBtn.style.display = 'none';
+            
+            const settingsMenuEl = document.getElementById('shakzz-settings');
+            const gcashModalEl = document.getElementById('gcash-modal');
+            if (settingsMenuEl) settingsMenuEl.style.display = 'none';
+            if (gcashModalEl) gcashModalEl.style.display = 'none';
+        }
+
+        function resetInactivityTimer() {
+            clearTimeout(inactivityTimer);
+            if (utilsOpen) {
+                inactivityTimer = setTimeout(foldMenu, 30000); // 30 seconds
+            }
+        }
+
+        masterBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (document.getElementById('edit-top-bar') && document.getElementById('edit-top-bar').style.display === 'flex') return;
+            
+            utilsOpen = !utilsOpen;
+            masterBtn.innerHTML = utilsOpen ? iconClose : iconMenu;
+            toggleBtn.style.display = utilsOpen ? 'flex' : 'none';
+            gcashBtn.style.display = utilsOpen ? 'flex' : 'none';
+            settingsBtn.style.display = utilsOpen ? 'flex' : 'none';
+            
+            if (utilsOpen) {
+                resetInactivityTimer();
+            } else {
+                clearTimeout(inactivityTimer);
+                const settingsMenuEl = document.getElementById('shakzz-settings');
+                const gcashModalEl = document.getElementById('gcash-modal');
+                if (settingsMenuEl) settingsMenuEl.style.display = 'none';
+                if (gcashModalEl) gcashModalEl.style.display = 'none';
+            }
+        });
+
+        // Reset timer when touching GCash or Settings buttons
+        gcashBtn.addEventListener('touchstart', resetInactivityTimer);
+        settingsBtn.addEventListener('touchstart', resetInactivityTimer);
+
+        // Start the initial 30-second timer when the script loads
+        resetInactivityTimer();
+
+        // --- GCASH POPUP MODAL ---
+        const gcashModal = document.createElement('div');
+        gcashModal.id = 'gcash-modal';
+        // PUT YOUR GCASH NUMBER IN THE VALUE BELOW!
+        gcashModal.innerHTML = `
+            <div id="gcash-modal-close">✕</div>
+            <div style="font-weight: bold; font-size: 16px; margin-bottom: 5px; color: #007DFE;">Support the Dev! 💙</div>
+            <p style="font-size: 12px; color: #a0a0b5; margin: 0; line-height: 1.4;">Building this mobile port took hours of coding. If you love it, buy Shakzz a coffee via GCash!</p>
+            <div class="gcash-input-group">
+                <input type="text" id="gcash-number" class="gcash-input" value="0924 474 2208" readonly>
+                <button id="btn-copy-gcash" class="gcash-copy-btn">Copy</button>
+            </div>
+        `;
+        pad.appendChild(gcashModal);
+
+        // GCash Button Click Logic
+        gcashBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if(isEditMode) return;
+            document.getElementById('shakzz-settings').style.display = 'none'; // Close settings if open
+            gcashModal.style.display = (gcashModal.style.display === 'block') ? 'none' : 'block';
+        });
+
+        // GCash Modal Close Logic
+        gcashModal.querySelector('#gcash-modal-close').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            gcashModal.style.display = 'none';
+        });
+
+        // GCash Copy Button Logic
+        const btnCopyGcash = gcashModal.querySelector('#btn-copy-gcash');
+        const gcashInput = gcashModal.querySelector('#gcash-number');
+        btnCopyGcash.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            navigator.clipboard.writeText(gcashInput.value).then(() => {
+                btnCopyGcash.innerText = "Copied!";
+                btnCopyGcash.style.background = "#00ff64";
+                btnCopyGcash.style.color = "#000";
+                setTimeout(() => {
+                    btnCopyGcash.innerText = "Copy";
+                    btnCopyGcash.style.background = "#007DFE";
+                    btnCopyGcash.style.color = "#fff";
+                }, 2000);
+            }).catch(err => {
+                btnCopyGcash.innerText = "Failed";
+            });
+        });
+
+        // --- SETTINGS MENU ---
+        const settingsMenu = document.createElement('div'); settingsMenu.id = 'shakzz-settings';
+        
+        function getToggleStyles(isOn) {
+            return `background: ${isOn ? 'rgba(0, 210, 255, 0.15)' : 'rgba(255, 0, 0, 0.15)'}; border: 1px solid ${isOn ? '#00d2ff' : '#ff4d4d'}; color: ${isOn ? '#00d2ff' : '#ff4d4d'};`;
+        }
+
+        settingsMenu.innerHTML = `
+            <p>Developed & Custom Designed by <b>BOT</b></p>
+            <button id="btn-open-edit" class="menu-btn btn-edit">
+                <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg> Customize Layout
+            </button>
+            <div class="row-group">
+                <button id="btn-toggle-joyup" class="menu-btn" style="${getToggleStyles(layoutConfig.joyUp)}">
+                    <span id="joyup-text">Joystick Jump: ${layoutConfig.joyUp ? 'ON' : 'OFF'}</span>
+                </button>
+                <button id="btn-toggle-joydown" class="menu-btn" style="${getToggleStyles(layoutConfig.joyDown)}">
+                    <span id="joydown-text">Joystick Drop: ${layoutConfig.joyDown ? 'ON' : 'OFF'}</span>
+                </button>
+            </div>
+            <button id="btn-reload-page" class="menu-btn btn-reload">
+                <svg viewBox="0 0 24 24" stroke="currentColor" fill="none"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg> Reload Page
+            </button>
+            <a href="https://www.youtube.com/@Shakzz05" target="_blank" class="menu-btn btn-yt">
+                <svg viewBox="0 0 24 24"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg> YouTube
+            </a>
+            <a href="https://www.facebook.com/profile.php?id=61587335516869" target="_blank" class="menu-btn btn-fb">
+                <svg viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.469h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.469h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg> Facebook
+            </a>
+        `;
+        pad.appendChild(settingsMenu);
+
+        // --- EDIT HUD TOP BAR ---
+        const editTopBar = document.createElement('div'); editTopBar.id = 'edit-top-bar';
+        editTopBar.innerHTML = `
+            <div><button id="btn-edit-back" class="edit-action-btn">Back</button></div>
+            <div id="edit-right-group">
+                <button id="btn-edit-reset" class="edit-action-btn">Reset Layout</button>
+                <button id="btn-edit-save" class="edit-action-btn">Save Layout</button>
+            </div>
+        `;
+        pad.appendChild(editTopBar);
+
+        // --- FLOATING CENTER ISLAND ---
+        const island = document.createElement('div'); island.id = 'editor-island';
+        island.innerHTML = `
+            <div id="island-header"><span>≡ Drag Panel</span> <button id="island-min">−</button></div>
+            <div id="island-body">
+                <div id="island-target-name">Select a button to edit</div>
+                <div class="island-slider-row">
+                    Size: <span id="island-btn-val">1.0x</span>
+                    <input type="range" id="island-btn-slider" min="0.5" max="2.5" step="0.1" value="1" disabled>
+                </div>
+            </div>
+        `;
+        pad.appendChild(island);
+
+        let isEditMode = false;
+        let activeEl = null;
+
+        // Settings Toggle
+        settingsBtn.addEventListener('touchstart', (e) => { 
+            e.preventDefault(); 
+            if(isEditMode) return; 
+            gcashModal.style.display = 'none'; // Close GCash modal if open
+            settingsMenu.style.display = (settingsMenu.style.display === 'block') ? 'none' : 'block';
+        });
+        
+        settingsMenu.querySelector('#btn-reload-page').addEventListener('touchstart', (e) => { e.preventDefault(); window.location.reload(); });
+
+        // Joystick Up Toggle Event
+        settingsMenu.querySelector('#btn-toggle-joyup').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            layoutConfig.joyUp = !layoutConfig.joyUp; 
+            const btn = e.currentTarget;
+            btn.querySelector('#joyup-text').innerText = `Joystick Jump: ${layoutConfig.joyUp ? 'ON' : 'OFF'}`;
+            btn.style.cssText = getToggleStyles(layoutConfig.joyUp);
+            saveLayout();
+        });
+
+        // Joystick Down Toggle Event
+        settingsMenu.querySelector('#btn-toggle-joydown').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            layoutConfig.joyDown = !layoutConfig.joyDown; 
+            const btn = e.currentTarget;
+            btn.querySelector('#joydown-text').innerText = `Joystick Drop: ${layoutConfig.joyDown ? 'ON' : 'OFF'}`;
+            btn.style.cssText = getToggleStyles(layoutConfig.joyDown);
+            saveLayout();
+        });
+
+        // Enter Edit Mode
+        settingsMenu.querySelector('#btn-open-edit').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            settingsMenu.style.display = 'none';
+            topUtils.style.display = 'none'; 
+            editTopBar.style.display = 'flex';
+            island.style.display = 'flex';
+            editOverlay.style.display = 'block'; // SHOW BLACK OVERLAY
+            isEditMode = true;
+            
+            document.querySelectorAll('.draggable').forEach(el => {
+                if (el.style.left === '') {
+                    const rect = el.getBoundingClientRect();
+                    el.style.left = rect.left + 'px'; el.style.top = rect.top + 'px';
+                    el.style.bottom = 'auto'; el.style.right = 'auto';
+                }
+                el.classList.add('edit-mode');
+            });
+        });
+
+        function exitEditMode() {
+            isEditMode = false;
+            activeEl = null;
+            editTopBar.style.display = 'none';
+            island.style.display = 'none';
+            editOverlay.style.display = 'none'; // HIDE BLACK OVERLAY
+            topUtils.style.display = 'flex';
+            document.querySelectorAll('.draggable').forEach(el => {
+                el.classList.remove('edit-mode', 'edit-selected');
+            });
+            island.querySelector('#island-target-name').innerText = "Select a button to edit";
+            island.querySelector('#island-btn-slider').disabled = true;
+        }
+
+        // Apply Saved Layout
+        function applySavedLayout() {
+            document.querySelectorAll('.draggable').forEach(el => {
+                if (layoutConfig.elements && layoutConfig.elements[el.id]) {
+                    el.style.left = layoutConfig.elements[el.id].left; 
+                    el.style.top = layoutConfig.elements[el.id].top;
+                    el.style.bottom = 'auto'; el.style.right = 'auto';
+                    el.style.setProperty('--s', layoutConfig.elements[el.id].scale);
+                } else {
+                    el.style.left = ''; el.style.top = ''; el.style.bottom = ''; el.style.right = '';
+                    el.style.setProperty('--s', 1);
+                }
+            });
+        }
+
+        // Top Bar: Back (Cancel)
+        editTopBar.querySelector('#btn-edit-back').addEventListener('touchstart', (e) => {
+            e.preventDefault(); exitEditMode(); applySavedLayout();
+        });
+
+        // Top Bar: Reset Layout
+        editTopBar.querySelector('#btn-edit-reset').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            layoutConfig.elements = {};
+            document.querySelectorAll('.draggable').forEach(el => {
+                el.style.left = ''; el.style.top = ''; el.style.bottom = ''; el.style.right = '';
+                el.style.setProperty('--s', 1);
+                setTimeout(() => {
+                    const rect = el.getBoundingClientRect();
+                    el.style.left = rect.left + 'px'; el.style.top = rect.top + 'px';
+                    el.style.bottom = 'auto'; el.style.right = 'auto';
+                }, 10);
+            });
+            if(activeEl) {
+                island.querySelector('#island-btn-slider').value = 1;
+                island.querySelector('#island-btn-val').innerText = '1.0x';
+            }
+        });
+
+        // Top Bar: Save
+        editTopBar.querySelector('#btn-edit-save').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            layoutConfig.elements = {};
+            document.querySelectorAll('.draggable').forEach(el => {
+                if (el.style.left !== '') {
+                    layoutConfig.elements[el.id] = { 
+                        left: el.style.left, top: el.style.top, scale: el.style.getPropertyValue('--s') || 1
+                    };
+                }
+            });
+            saveLayout(); exitEditMode();
+        });
+
+        // --- ISLAND LOGIC ---
+        const islandBody = island.querySelector('#island-body');
+        const islandMinBtn = island.querySelector('#island-min');
+        const islandSlider = island.querySelector('#island-btn-slider');
+        const islandSliderVal = island.querySelector('#island-btn-val');
+        const islandTargetName = island.querySelector('#island-target-name');
+
+        islandMinBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault(); e.stopPropagation();
+            if (islandBody.style.display === 'none') { islandBody.style.display = 'flex'; islandMinBtn.innerText = '−'; } 
+            else { islandBody.style.display = 'none'; islandMinBtn.innerText = '+'; }
+        }, { passive: false });
+
+        let islandDrag = false, iStartX, iStartY, iInitL, iInitT;
+        const islandHeader = island.querySelector('#island-header');
+        
+        islandHeader.addEventListener('touchstart', (e) => {
+            e.preventDefault(); e.stopPropagation(); islandDrag = true;
+            const touch = e.touches[0]; iStartX = touch.clientX; iStartY = touch.clientY;
+            iInitL = island.offsetLeft; iInitT = island.offsetTop;
+        }, { passive: false });
+        
+        islandHeader.addEventListener('touchmove', (e) => {
+            if (!islandDrag) return; e.preventDefault(); e.stopPropagation();
+            const touch = e.touches[0]; 
+            island.style.left = (iInitL + touch.clientX - iStartX) + 'px'; 
+            island.style.top = (iInitT + touch.clientY - iStartY) + 'px';
+        }, { passive: false });
+        
+        islandHeader.addEventListener('touchend', () => { islandDrag = false; });
+        islandHeader.addEventListener('touchcancel', () => { islandDrag = false; });
+
+        islandSlider.addEventListener('touchstart', (e) => e.stopPropagation());
+        islandSlider.addEventListener('touchmove', (e) => e.stopPropagation());
+        islandSlider.addEventListener('input', (e) => {
+            if(activeEl) {
+                activeEl.style.setProperty('--s', e.target.value);
+                islandSliderVal.innerText = e.target.value + 'x';
+            }
+        });
+
+        island.addEventListener('touchstart', (e) => e.stopPropagation());
+        editTopBar.addEventListener('touchstart', (e) => e.stopPropagation());
+
+        // --- DRAG AND SELECT BUTTONS ---
+        function makeDraggableAndSelectable(el, name) {
+            let dragging = false, dStartX, dStartY, dInitL, dInitT;
+            
+            el.addEventListener('touchstart', (e) => {
+                if (!isEditMode) return;
+                e.preventDefault(); e.stopPropagation();
+                
+                if(activeEl) activeEl.classList.remove('edit-selected');
+                activeEl = el;
+                activeEl.classList.add('edit-selected');
+                
+                // Clean HTML tags from name for the UI display
+                let cleanName = name.replace(/<\/?[^>]+(>|$)/g, " ").replace(/\s+/g, ' ').trim();
+                islandTargetName.innerText = `Editing: ${cleanName}`;
+                
+                islandSlider.disabled = false;
+                islandSlider.value = el.style.getPropertyValue('--s') || 1;
+                islandSliderVal.innerText = islandSlider.value + 'x';
+
+                dragging = true;
+                const touch = e.touches[0]; dStartX = touch.clientX; dStartY = touch.clientY;
+                dInitL = parseFloat(el.style.left) || el.getBoundingClientRect().left; 
+                dInitT = parseFloat(el.style.top) || el.getBoundingClientRect().top;
+            }, { passive: false });
+
+            el.addEventListener('touchmove', (e) => {
+                if (!isEditMode || !dragging) return;
+                e.preventDefault(); e.stopPropagation();
+                const touch = e.touches[0];
+                el.style.left = (dInitL + touch.clientX - dStartX) + 'px';
+                el.style.top = (dInitT + touch.clientY - dStartY) + 'px';
+            }, { passive: false });
+
+            el.addEventListener('touchend', () => { dragging = false; });
+        }
+
+        // --- TRUE MULTI-TOUCH PC SYNTHESIZER ---
+        const activeCanvasTouches = new Set();
+
+        function dispatchSynthMouse(type, touch, canvas) {
+            const rect = canvas.getBoundingClientRect(); 
+            const x = touch.clientX - rect.left; 
+            const y = touch.clientY - rect.top;
+            
+            const isP = type.startsWith('pointer'); 
+            const Ev = isP ? PointerEvent : MouseEvent;
+            const ev = new Ev(type, { 
+                bubbles: true, cancelable: true, view: window, 
+                clientX: touch.clientX, clientY: touch.clientY, 
+                screenX: touch.clientX, screenY: touch.clientY, 
+                button: 0, buttons: type.includes('down') || type.includes('move') ? 1 : 0, 
+                pointerId: isP ? touch.identifier : undefined, 
+                pointerType: isP ? "mouse" : undefined, 
+                isPrimary: isP ? true : undefined 
+            });
+            Object.defineProperty(ev, 'offsetX', { get: () => x }); 
+            Object.defineProperty(ev, 'offsetY', { get: () => y });
+            canvas.dispatchEvent(ev);
+        }
+
+        window.addEventListener('touchstart', (e) => {
+            if (isEditMode) return;
+            if (e.target.closest('.shakzz-btn') || e.target.closest('.util-btn') || e.target.closest('#joystick-base') || e.target.closest('#shakzz-settings') || e.target.closest('#gcash-modal') || e.target.closest('#editor-island') || e.target.closest('#edit-top-bar')) return;
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+            
+            const canvas = document.querySelector('canvas'); 
+            if (!canvas) return;
+            
+            e.preventDefault(); 
+            
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                activeCanvasTouches.add(t.identifier);
+                dispatchSynthMouse('pointerdown', t, canvas);
+                dispatchSynthMouse('mousedown', t, canvas);
+            }
+        }, { passive: false });
+
+        window.addEventListener('touchmove', (e) => {
+            if (isEditMode) return;
+            const canvas = document.querySelector('canvas'); 
+            if (!canvas) return;
+            
+            let isCanvasMove = false;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (activeCanvasTouches.has(t.identifier)) {
+                    isCanvasMove = true;
+                    dispatchSynthMouse('pointermove', t, canvas);
+                    dispatchSynthMouse('mousemove', t, canvas);
+                }
+            }
+            if(isCanvasMove) e.preventDefault();
+        }, { passive: false });
+
+        window.addEventListener('touchend', (e) => {
+            if (isEditMode) return;
+            const canvas = document.querySelector('canvas'); 
+            if (!canvas) return;
+            
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (activeCanvasTouches.has(t.identifier)) {
+                    dispatchSynthMouse('pointerup', t, canvas);
+                    dispatchSynthMouse('mouseup', t, canvas);
+                    dispatchSynthMouse('click', t, canvas);
+                    activeCanvasTouches.delete(t.identifier);
+                }
+            }
+        }, { passive: false });
+        
+        window.addEventListener('touchcancel', (e) => {
+            if (isEditMode) return;
+            const canvas = document.querySelector('canvas'); 
+            if (!canvas) return;
+            
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (activeCanvasTouches.has(t.identifier)) {
+                    dispatchSynthMouse('pointerup', t, canvas);
+                    dispatchSynthMouse('mouseup', t, canvas);
+                    activeCanvasTouches.delete(t.identifier);
+                }
+            }
+        }, { passive: false });
+
+        // --- KEYBINDS ---
+        const keys = { 
+            'Up': { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 }, 
+            'Down': { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 }, 
+            'Left': { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 }, 
+            'Right': { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 }, 
+            'Space': { key: ' ', code: 'Space', keyCode: 32 }, 
+            'v': { key: 'v', code: 'KeyV', keyCode: 86 }, 
+            'n': { key: 'n', code: 'KeyN', keyCode: 78 }, 
+            'e': { key: 'e', code: 'KeyE', keyCode: 69 }, 
+            'q': { key: 'q', code: 'KeyQ', keyCode: 81 }, 
+            'b': { key: 'b', code: 'KeyB', keyCode: 66 }, 
+            'm': { key: 'm', code: 'KeyM', keyCode: 77 },
+            ',': { key: ',', code: 'Comma', keyCode: 188 },
+            '.': { key: '.', code: 'Period', keyCode: 190 }
+        };
+        const activeKeys = { Up: false, Down: false, Left: false, Right: false };
+        
+        function sendKey(keyName, isDown) {
+            if (activeKeys[keyName] === isDown) return; activeKeys[keyName] = isDown; const k = keys[keyName]; const type = isDown ? 'keydown' : 'keyup';
+            const event = new KeyboardEvent(type, { key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode, bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'keyCode', { get: () => k.keyCode }); Object.defineProperty(event, 'which', { get: () => k.keyCode });
+            window.dispatchEvent(event); document.dispatchEvent(event); const can = document.querySelector('canvas'); if (can) can.dispatchEvent(event);
+        }
+
+        let joyActive = false; const maxDist = 45; 
+        function handleJoyTouch(e) {
+            if(isEditMode) return;
+            e.preventDefault(); const touch = e.targetTouches[0]; if (!touch) return;
+            const rect = joyBase.getBoundingClientRect(); const centerX = rect.left + rect.width / 2; const centerY = rect.top + rect.height / 2;
+            const currentScale = parseFloat(joyBase.style.getPropertyValue('--s')) || 1;
+            let dx = (touch.clientX - centerX) / currentScale; let dy = (touch.clientY - centerY) / currentScale; 
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist > maxDist) { dx = (dx / dist) * maxDist; dy = (dy / dist) * maxDist; }
+            joyNub.style.transform = `translate(${dx}px, ${dy}px)`;
+            const thresh = 15; 
+            
+            if (dx < -thresh) { sendKey('Left', true); sendKey('Right', false); } else if (dx > thresh) { sendKey('Right', true); sendKey('Left', false); } else { sendKey('Left', false); sendKey('Right', false); }
+            
+            if (dy < -thresh) { 
+                if(layoutConfig.joyUp) sendKey('Up', true); 
+                sendKey('Down', false); 
+            } else if (dy > thresh) { 
+                if(layoutConfig.joyDown) sendKey('Down', true); 
+                sendKey('Up', false); 
+            } else { 
+                sendKey('Up', false); sendKey('Down', false); 
+            }
+        }
+        function resetJoy() { if(isEditMode) return; joyActive = false; joyNub.style.transform = `translate(0px, 0px)`; sendKey('Up', false); sendKey('Down', false); sendKey('Left', false); sendKey('Right', false); }
+        
+        const joyBase = document.createElement('div'); joyBase.id = 'joystick-base'; joyBase.className = 'draggable';
+        const joyNub = document.createElement('div'); joyNub.id = 'joystick-nub'; joyBase.appendChild(joyNub); padControls.appendChild(joyBase);
+        
+        makeDraggableAndSelectable(joyBase, 'Joystick');
+
+        joyBase.addEventListener('touchstart', (e) => { if(!isEditMode) { joyActive = true; handleJoyTouch(e); } }, { passive: false }); 
+        joyBase.addEventListener('touchmove', (e) => { if(joyActive) handleJoyTouch(e); }, { passive: false });
+        joyBase.addEventListener('touchend', resetJoy); joyBase.addEventListener('touchcancel', resetJoy);
+
+        function buildBtn(id, txt, mapKey, cssClass = '') {
+            const b = document.createElement('div'); b.id = id; b.className = `shakzz-btn draggable ${cssClass}`; 
+            b.innerHTML = txt; // MAGIC FIX
+            
+            const press = (type, el) => {
+                if (isEditMode) return;
+                const isDown = type === 'keydown'; if (isDown) el.classList.add('active'); else el.classList.remove('active');     
+                const k = keys[mapKey]; const event = new KeyboardEvent(type, { key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode, bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'keyCode', { get: () => k.keyCode }); Object.defineProperty(event, 'which', { get: () => k.keyCode });
+                window.dispatchEvent(event); document.dispatchEvent(event); const can = document.querySelector('canvas'); if (can) can.dispatchEvent(event);
+            };
+            b.addEventListener('touchstart', (e) => { if(!isEditMode){ e.preventDefault(); press('keydown', b); } }, { passive: false }); 
+            b.addEventListener('touchend', (e) => { if(!isEditMode){ e.preventDefault(); press('keyup', b); } }, { passive: false }); 
+            b.addEventListener('touchcancel', (e) => { if(!isEditMode){ e.preventDefault(); press('keyup', b); } }, { passive: false });
+            
+            padControls.appendChild(b);
+            makeDraggableAndSelectable(b, txt);
+        }
+
+        buildBtn('btn-atk', 'ATK', 'Space', ''); buildBtn('btn-jmp', 'JMP', 'Up', '');
+        buildBtn('btn-b', 'B', 'b', 'skill-btn'); buildBtn('btn-n', 'N', 'n', 'skill-btn'); buildBtn('btn-m', 'M', 'm', 'skill-btn');
+        buildBtn('btn-e', 'E', 'e', 'skill-btn'); buildBtn('btn-v', 'V', 'v', 'skill-btn'); buildBtn('btn-q', 'Q', 'q', 'skill-btn');
+        buildBtn('btn-heal-player', '<div style="font-size: 10px; line-height: 1.2; text-align: center; pointer-events: none;">Player<br>Heal</div>', ',', 'skill-btn');
+        buildBtn('btn-heal-pet', '<div style="font-size: 10px; line-height: 1.2; text-align: center; pointer-events: none;">Pet<br>Heal</div>', '.', 'skill-btn');
+
+        applySavedLayout();
+    }
+
+    initGamepad();
+    setInterval(() => { 
+        if (!document.getElementById('shakzz-native-pad')) initGamepad(); 
+        document.querySelectorAll('input, textarea').forEach(el => {
+            if (!el.hasAttribute('data-shakzz-fixed')) { el.setAttribute('autocomplete', 'off'); el.setAttribute('autocorrect', 'off'); el.setAttribute('autocapitalize', 'off'); el.setAttribute('spellcheck', 'false'); el.setAttribute('data-shakzz-fixed', 'true'); }
+        });
+    }, 2000);
+})();
